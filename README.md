@@ -1,3 +1,4 @@
+
 # सबैकोpdf (Multilingual Document Q&A)
 
 "Ask Any Document, In Any Language, Even Offline"
@@ -12,3 +13,6 @@ A RAG-based web app where users upload PDFs (English or Nepali) and ask question
 - `backend/` — FastAPI (Python)
 - `frontend/` — Next.js + TypeScript + Tailwind CSS
 - `sample_docs/` — Small test PDFs
+
+
+

@@ -1,5 +1,6 @@
 import os
 import time
+from app.offline import create_offline_router
 from fastapi.middleware.cors import CORSMiddleware
 from app.rag import create_qa_router
 from pathlib import Path
@@ -154,3 +155,4 @@ def search_test(query: str, limit: int = 5):
     return {"query": query, "results": response.data}
 
 app.include_router(create_qa_router(gemini_client, supabase, embed_texts))
+app.include_router(create_offline_router(gemini_client, supabase, embed_texts))

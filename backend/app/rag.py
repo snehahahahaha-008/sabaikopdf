@@ -8,22 +8,39 @@ from fastapi.responses import StreamingResponse
 from google.genai import types
 from pydantic import BaseModel, Field
 
-PRIMARY_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+PRIMARY_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 FALLBACK_GEMINI_MODELS = [
-    "gemini-3.7-flash",
-    "gemini-3.6-flash",
     "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
 ]
+
+# Skip temporarily exhausted/busy models in 0ms on subsequent requests
+_model_cooldown_until: dict[str, float] = {}
 
 
 def _get_model_candidates() -> list[str]:
+    now = time.time()
     seen = set()
-    candidates = []
+    ordered = []
     for name in [PRIMARY_GEMINI_MODEL, *FALLBACK_GEMINI_MODELS]:
         if name and name not in seen:
             seen.add(name)
-            candidates.append(name)
-    return candidates
+            ordered.append(name)
+
+    available = [m for m in ordered if _model_cooldown_until.get(m, 0.0) <= now]
+    return available if available else ordered
+
+
+def _mark_cooldown(model_name: str, err: str) -> None:
+    now = time.time()
+    if "404" in err or "NOT_FOUND" in err:
+        _model_cooldown_until[model_name] = now + 86400
+    elif "PerDay" in err or "per day" in err.lower():
+        _model_cooldown_until[model_name] = now + 1800
+    else:
+        _model_cooldown_until[model_name] = now + 60
 
 
 def _is_nepali_text(text: str) -> bool:
@@ -166,37 +183,30 @@ def _generate_with_fallback(
     system_instruction: str,
     user_prompt: str,
 ) -> tuple[str, str]:
-    """Try primary model and fall back cleanly on 429/503/404 errors."""
+    """Try healthy models in order and put failing models on cooldown."""
     last_error = None
 
     for model_name in _get_model_candidates():
-        for attempt in range(2):
-            try:
-                response = gemini_client.models.generate_content(
-                    model=model_name,
-                    contents=user_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        temperature=0.2,
-                        response_mime_type="application/json",
-                        response_schema=_LLMOutput,
-                    ),
-                )
-                return (response.text or "").strip(), model_name
-            except Exception as e:
-                last_error = e
-                err = str(e)
-                if ("503" in err or "UNAVAILABLE" in err) and attempt == 0:
-                    print(f"{model_name} busy (503) — retrying once...")
-                    time.sleep(2)
-                elif "429" in err and attempt == 0:
-                    print(f"{model_name} rate-limited (429) — waiting 5s...")
-                    time.sleep(5)
-                elif any(code in err for code in ("503", "UNAVAILABLE", "429", "404", "NOT_FOUND")):
-                    print(f"Switching away from {model_name} due to: {err[:120]}")
-                    break
-                else:
-                    raise HTTPException(status_code=502, detail=f"Gemini API error: {e}")
+        try:
+            response = gemini_client.models.generate_content(
+                model=model_name,
+                contents=user_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=0.2,
+                    response_mime_type="application/json",
+                    response_schema=_LLMOutput,
+                ),
+            )
+            return (response.text or "").strip(), model_name
+        except Exception as e:
+            last_error = e
+            err = str(e)
+            if any(code in err for code in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND")):
+                _mark_cooldown(model_name, err)
+                print(f"Skipping {model_name} (cooldown applied): {err[:120]}")
+                continue
+            raise HTTPException(status_code=502, detail=f"Gemini API error: {e}")
 
     raise HTTPException(status_code=502, detail=f"All Gemini models failed. Last error: {last_error}")
 
@@ -225,8 +235,11 @@ def _iter_stream_tokens(gemini_client, system_instruction: str, user_prompt: str
         except Exception as e:
             last_error = e
             err = str(e)
-            if not emitted and any(code in err for code in ("503", "UNAVAILABLE", "429", "404", "NOT_FOUND")):
-                print(f"Stream switching away from {model_name}: {err[:120]}")
+            if not emitted and any(
+                code in err for code in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND")
+            ):
+                _mark_cooldown(model_name, err)
+                print(f"Stream skipping {model_name}: {err[:120]}")
                 continue
             raise
 

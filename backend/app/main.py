@@ -1,5 +1,7 @@
 import os
 import time
+from fastapi.middleware.cors import CORSMiddleware
+from app.rag import create_qa_router
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -16,7 +18,17 @@ gemini_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 supabase = create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
 
 app = FastAPI(title="SabaikoPDF API")
-
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        os.getenv("FRONTEND_URL", "http://localhost:3000"),
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 def chunk_text(text: str, chunk_size: int = 800, overlap: int = 100) -> list[str]:
     """Cut long text into ~800-character pieces with a tiny overlap."""
@@ -140,3 +152,5 @@ def search_test(query: str, limit: int = 5):
     ).execute()
 
     return {"query": query, "results": response.data}
+
+app.include_router(create_qa_router(gemini_client, supabase, embed_texts))

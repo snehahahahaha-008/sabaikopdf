@@ -1,35 +1,41 @@
 import os
 import time
-from app.offline import create_offline_router
-from fastapi.middleware.cors import CORSMiddleware
-from app.rag import create_qa_router
 from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from google import genai
 from google.genai import types
 import pymupdf
 from supabase import create_client
 
 # 1. Load secret keys from backend/.env
-load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
 
 gemini_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 supabase = create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
 
+# Folder where uploaded PDFs are saved so the PDF Viewer can open them
+UPLOAD_DIR = BASE_DIR / "uploaded_pdfs"
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
 app = FastAPI(title="SabaikoPDF API")
+
+# 2. Allow our Next.js website (port 3000) to talk to FastAPI (port 8000)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        os.getenv("FRONTEND_URL", "http://localhost:3000"),
-    ],
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# 3. Make saved PDFs viewable at http://127.0.0.1:8000/files/<filename>
+app.mount("/files", StaticFiles(directory=str(UPLOAD_DIR)), name="files")
+
 
 def chunk_text(text: str, chunk_size: int = 800, overlap: int = 100) -> list[str]:
     """Cut long text into ~800-character pieces with a tiny overlap."""
@@ -93,8 +99,12 @@ async def upload_pdf(
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Please upload a PDF file.")
 
-    # Read PDF page by page
+    safe_filename = Path(file.filename).name
     pdf_bytes = await file.read()
+
+    # Save PDF file on disk for the PDF Viewer
+    (UPLOAD_DIR / safe_filename).write_bytes(pdf_bytes)
+
     doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     tag_list = [t.strip() for t in tags.split(",") if t.strip()]
 
@@ -108,7 +118,7 @@ async def upload_pdf(
 
         for idx, piece in enumerate(chunk_text(page_text)):
             all_chunks.append({
-                "filename": file.filename,
+                "filename": safe_filename,
                 "page": page_num,
                 "chunk_index": idx,
                 "tags": tag_list,
@@ -119,27 +129,59 @@ async def upload_pdf(
 
     if not all_chunks:
         return {
-            "filename": file.filename,
+            "filename": safe_filename,
             "total_pages": total_pages,
             "saved_chunks": 0,
+            "file_url": f"/files/{safe_filename}",
             "message": "No readable text found (might be a scanned PDF!).",
         }
 
-    # Turn every chunk into 768 meaning numbers
     texts = [c["content"] for c in all_chunks]
     vectors = embed_texts(texts, task_type="RETRIEVAL_DOCUMENT")
 
-    # Combine each chunk with its vector and save to Supabase
+    # Replace old chunks if re-uploading the same filename
+    supabase.table("document_chunks").delete().eq("filename", safe_filename).execute()
+
     rows = [{**chunk, "embedding": vector} for chunk, vector in zip(all_chunks, vectors)]
     for i in range(0, len(rows), 50):
         supabase.table("document_chunks").insert(rows[i : i + 50]).execute()
 
     return {
-        "filename": file.filename,
+        "filename": safe_filename,
         "total_pages": total_pages,
         "saved_chunks": len(rows),
         "tags": tag_list,
+        "file_url": f"/files/{safe_filename}",
     }
+
+
+@app.get("/documents")
+def list_documents():
+    """Return a clean list of all uploaded PDFs for the frontend library."""
+    response = (
+        supabase.table("document_chunks")
+        .select("filename, page, tags, created_at")
+        .execute()
+    )
+
+    docs = {}
+    for row in response.data:
+        name = row["filename"]
+        if name not in docs:
+            docs[name] = {
+                "filename": name,
+                "max_page": row["page"],
+                "chunks": 0,
+                "tags": row.get("tags") or [],
+                "created_at": row.get("created_at"),
+                "file_url": f"/files/{name}",
+                "file_available": (UPLOAD_DIR / name).exists(),
+            }
+        docs[name]["chunks"] += 1
+        if row["page"] > docs[name]["max_page"]:
+            docs[name]["max_page"] = row["page"]
+
+    return {"documents": list(docs.values())}
 
 
 @app.get("/search-test")
@@ -153,6 +195,3 @@ def search_test(query: str, limit: int = 5):
     ).execute()
 
     return {"query": query, "results": response.data}
-
-app.include_router(create_qa_router(gemini_client, supabase, embed_texts))
-app.include_router(create_offline_router(gemini_client, supabase, embed_texts))

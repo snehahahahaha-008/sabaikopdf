@@ -1,6 +1,7 @@
-# Secrets (NEVER push API keys!)
+# Secrets (NEVER push real API keys!)
 .env
-.env.local
+.env.*
+!.env.example
 
 # Python
 venv/
@@ -13,7 +14,8 @@ node_modules/
 .next/
 out/
 
-# Local databases / OS files
+# Uploaded test PDFs & local databases
+uploaded_pdfs/
 chroma_db/
 *.db
 .DS_Store

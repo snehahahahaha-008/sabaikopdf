@@ -14,6 +14,8 @@ from supabase import create_client
 # 1. Load secret keys from backend/.env
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
+from app.offline import create_offline_router
+from app.rag import create_qa_router
 
 gemini_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 supabase = create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
@@ -25,9 +27,19 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 app = FastAPI(title="SabaikoPDF API")
 
 # 2. Allow our Next.js website (port 3000) to talk to FastAPI (port 8000)
+frontend_origins = [
+    origin.strip()
+    for origin in os.getenv("FRONTEND_URL", "http://localhost:3000").split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=list({
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        *frontend_origins,
+    }),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -195,3 +207,7 @@ def search_test(query: str, limit: int = 5):
     ).execute()
 
     return {"query": query, "results": response.data}
+
+
+app.include_router(create_qa_router(gemini_client, supabase, embed_texts))
+app.include_router(create_offline_router(gemini_client, supabase, embed_texts))

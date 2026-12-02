@@ -18,3 +18,5 @@ chroma_db/
 *.db
 .DS_Store
 Thumbs.db
+
+uploaded_pdfs/

@@ -16,6 +16,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 from app.offline import create_offline_router
 from app.rag import create_qa_router
+from app.ocr import ocr_pdf_page
+from app.preeti import looks_like_preeti, preeti_to_unicode
 
 gemini_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 supabase = create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
@@ -124,11 +126,25 @@ async def upload_pdf(
     total_pages = len(doc)
 
     for page_num, page in enumerate(doc, start=1):
-        page_text = page.get_text("text").strip()
-        if not page_text:
-            continue
+     page_text = page.get_text("text").strip()
 
-        for idx, piece in enumerate(chunk_text(page_text)):
+    
+     if len(page_text) < 20:
+         print(f"Page {page_num} looks scanned — running OCR...")
+         ocr_text = ocr_pdf_page(gemini_client, page)
+         if ocr_text:
+             page_text = ocr_text
+
+     if not page_text:
+         continue
+
+     
+     font_names = [font[3] for font in page.get_fonts() if len(font) > 3]
+     if looks_like_preeti(page_text, font_names):
+         print(f"Converting Preeti font on page {page_num}...")
+         page_text = preeti_to_unicode(page_text)
+
+     for idx, piece in enumerate(chunk_text(page_text)):
             all_chunks.append({
                 "filename": safe_filename,
                 "page": page_num,

@@ -29,12 +29,22 @@ interface DocumentItem {
   file_available: boolean;
 }
 
+interface SourceItem {
+  id: number;
+  filename: string;
+  page: number;
+  chunk_index: number;
+  similarity: number;
+  snippet: string;
+}
+
 export default function HomePage() {
-  const [mode, setMode] = useState<"read" | "upload">("read");
+  const [mode, setMode] = useState<"read" | "ask" | "upload">("read");
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(true);
   const [selectedTypeFilter, setSelectedTypeFilter] = useState<string>("All");
   const [activeDoc, setActiveDoc] = useState<DocumentItem | null>(null);
+  const [activePage, setActivePage] = useState<number>(1);
 
   // Upload states
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -43,6 +53,14 @@ export default function HomePage() {
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Ask (Q&A) states
+  const [question, setQuestion] = useState("");
+  const [askFilename, setAskFilename] = useState<string>("ALL");
+  const [asking, setAsking] = useState(false);
+  const [answer, setAnswer] = useState("");
+  const [answerFound, setAnswerFound] = useState<boolean | null>(null);
+  const [sources, setSources] = useState<SourceItem[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -53,7 +71,7 @@ export default function HomePage() {
       })
       .catch(() => {
         if (active) {
-          setError("Could not connect to backend. Make sure uvicorn is running on port 8000.");
+          setError("Could not reach backend. If Render was sleeping, wait 30s and refresh!");
         }
       })
       .finally(() => {
@@ -64,6 +82,12 @@ export default function HomePage() {
       active = false;
     };
   }, []);
+
+  async function refreshDocuments() {
+    const docsRes = await fetch(`${API_URL}/documents`);
+    const docsData = await docsRes.json();
+    setDocuments(docsData.documents || []);
+  }
 
   async function handleUpload(e: React.FormEvent) {
     e.preventDefault();
@@ -96,15 +120,106 @@ export default function HomePage() {
       );
       setSelectedFile(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
-
-      const docsRes = await fetch(`${API_URL}/documents`);
-      const docsData = await docsRes.json();
-      setDocuments(docsData.documents || []);
+      await refreshDocuments();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong while uploading.");
     } finally {
       setUploading(false);
     }
+  }
+
+  async function handleAsk(e: React.FormEvent) {
+    e.preventDefault();
+    if (!question.trim()) {
+      setError("Please type a question in Nepali or English.");
+      return;
+    }
+
+    setAsking(true);
+    setError("");
+    setAnswer("");
+    setAnswerFound(null);
+    setSources([]);
+
+    try {
+      const res = await fetch(`${API_URL}/ask/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: question.trim(),
+          filename: askFilename === "ALL" ? null : askFilename,
+          top_k: 5,
+          language: "auto",
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || "Failed to get answer");
+      }
+
+      // Read word-by-word Server-Sent Events (SSE)
+      const reader = res.body?.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      if (reader) {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith("data:")) continue;
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr) continue;
+
+            const event = JSON.parse(jsonStr);
+            if (event.type === "token") {
+              setAnswer((prev) => prev + (event.text || ""));
+            } else if (event.type === "done") {
+              setAnswerFound(event.found ?? true);
+              setSources(event.sources || []);
+            } else if (event.type === "error") {
+              throw new Error(event.detail || "Streaming error");
+            }
+          }
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong while asking.");
+    } finally {
+      setAsking(false);
+    }
+  }
+
+  function openSourcePage(filename: string, page: number) {
+    const existing = documents.find((d) => d.filename === filename);
+    if (existing && !existing.file_available) {
+      setError(
+        `"${filename}" is indexed in Supabase, but its PDF file isn't on the server right now (Render clears files on sleep). Re-upload "${filename}" in Upload PDF to view page ${page}!`
+      );
+      return;
+    }
+
+    const docToOpen: DocumentItem = existing || {
+      filename,
+      max_page: page,
+      chunks: 0,
+      tags: [],
+      created_at: null,
+      file_url: `/files/${encodeURIComponent(filename)}`,
+      file_available: true,
+    };
+
+    setError("");
+    setActiveDoc(docToOpen);
+    setActivePage(page);
+    setMode("read");
   }
 
   const filterOptions = [
@@ -122,11 +237,10 @@ export default function HomePage() {
       className="min-h-screen bg-cover bg-center bg-fixed text-[#1C1917] border-t-4 border-[#9B1C1C]"
       style={{ backgroundImage: "url('/books-bg.png')" }}
     >
-      {/* Lighter warm veil so the real red books clearly show through like Photo 1 */}
-      <div className="min-h-screen bg-[#FAF7F2]/65 backdrop-blur-[1px]">
+      <div className="min-h-screen bg-[#FAF7F2]/75 backdrop-blur-[1px]">
         <div className="max-w-4xl mx-auto px-6 py-10 space-y-6">
-          {/* Formal Top Header */}
-          <header className="bg-[#FAF7F2]/92 backdrop-blur-sm border border-[#E5DDD0] rounded-lg p-6 shadow-sm flex flex-wrap items-center justify-between gap-4">
+          {/* Formal Top Header Card */}
+          <header className="bg-[#FAF7F2]/92 backdrop-blur-sm border border-[#E5DDD0] rounded-lg p-6 shadow-sm flex flex-col sm:flex-row sm:items-end justify-between gap-6">
             <div className="space-y-1.5">
               <div className="flex items-center gap-2.5">
                 <span className="inline-block w-2.5 h-6 bg-[#9B1C1C] rounded-xs" />
@@ -139,19 +253,51 @@ export default function HomePage() {
               </p>
             </div>
 
-            {(mode === "upload" || activeDoc) && (
+            <nav className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setMode("read");
+                  setError("");
+                }}
+                className={`px-4 py-2 rounded-md text-sm font-medium transition-colors cursor-pointer ${
+                  mode === "read"
+                    ? "bg-[#9B1C1C] text-white"
+                    : "bg-white text-[#1C1917] border border-[#D8CFC0] hover:border-[#9B1C1C]"
+                }`}
+              >
+                Read
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("ask");
+                  setError("");
+                }}
+                className={`px-4 py-2 rounded-md text-sm font-medium transition-colors cursor-pointer ${
+                  mode === "ask"
+                    ? "bg-[#9B1C1C] text-white"
+                    : "bg-white text-[#1C1917] border border-[#D8CFC0] hover:border-[#9B1C1C]"
+                }`}
+              >
+                Ask
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("upload");
                   setActiveDoc(null);
                   setError("");
                 }}
-                className="px-4 py-2 rounded-md border border-[#D8CFC0] bg-white text-sm font-medium text-[#1C1917] hover:border-[#9B1C1C] cursor-pointer"
+                className={`px-4 py-2 rounded-md text-sm font-medium transition-colors cursor-pointer ${
+                  mode === "upload"
+                    ? "bg-[#9B1C1C] text-white"
+                    : "bg-white text-[#1C1917] border border-[#D8CFC0] hover:border-[#9B1C1C]"
+                }`}
               >
-                ← Back to Library
+                Upload PDF
               </button>
-            )}
+            </nav>
           </header>
 
           {error && (
@@ -160,52 +306,54 @@ export default function HomePage() {
             </div>
           )}
 
-          {/* PDF READER VIEW */}
+          {/* READ VIEW: Open PDF Reader OR Library */}
           {mode === "read" && activeDoc && (
             <PdfReader
-              key={activeDoc.filename}
+              key={`${activeDoc.filename}-${activePage}`}
               fileUrl={`${API_URL}${activeDoc.file_url}`}
               filename={activeDoc.filename}
-              initialPage={1}
+              initialPage={activePage}
               onClose={() => setActiveDoc(null)}
             />
           )}
 
-          {/* LIBRARY VIEW */}
           {mode === "read" && !activeDoc && (
             <section className="space-y-4">
-              {/* Single-row sideways Document Type selector */}
-              <div className="bg-[#FAF7F2]/92 backdrop-blur-sm border border-[#E5DDD0] rounded-lg px-4 py-3 shadow-sm flex items-center gap-3">
-                <span className="text-xs font-medium uppercase tracking-wider text-[#6B6257] shrink-0">
-                  Document Type
+              <div className="bg-[#FAF7F2]/90 backdrop-blur-sm border border-[#E5DDD0] rounded-lg px-4 py-3 flex flex-wrap items-center gap-2 shadow-sm">
+                <span className="text-xs uppercase tracking-wider text-[#6B6257] mr-1">
+                  Document Type:
                 </span>
-                <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-0.5">
-                  {filterOptions.map((type) => (
-                    <button
-                      key={type}
-                      type="button"
-                      onClick={() => setSelectedTypeFilter(type)}
-                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer shrink-0 ${
-                        selectedTypeFilter === type
-                          ? "bg-[#9B1C1C] text-white"
-                          : "bg-white text-[#4A433B] border border-[#E5DDD0] hover:border-[#9B1C1C]"
-                      }`}
-                    >
-                      {type}
-                    </button>
-                  ))}
-                </div>
+                {filterOptions.map((type) => (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => setSelectedTypeFilter(type)}
+                    className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      selectedTypeFilter === type
+                        ? "bg-[#9B1C1C] text-white"
+                        : "bg-white text-[#4A433B] border border-[#E5DDD0] hover:border-[#9B1C1C]"
+                    }`}
+                  >
+                    {type}
+                  </button>
+                ))}
               </div>
 
-              {/* Library List Card */}
               <div className="bg-white/95 backdrop-blur-sm border border-[#E5DDD0] rounded-lg divide-y divide-[#EFE9DF] shadow-sm">
                 {loadingDocs ? (
                   <p className="p-8 text-sm text-[#6B6257]">Loading library...</p>
                 ) : visibleDocs.length === 0 ? (
-                  <div className="p-10 text-center">
+                  <div className="p-10 text-center space-y-4">
                     <p className="text-sm text-[#6B6257]">
                       No documents in this category yet.
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => setMode("upload")}
+                      className="px-4 py-2 rounded-md bg-[#9B1C1C] hover:bg-[#7D1616] text-white text-sm font-medium cursor-pointer"
+                    >
+                      Upload PDF
+                    </button>
                   </div>
                 ) : (
                   visibleDocs.map((doc) => (
@@ -235,7 +383,10 @@ export default function HomePage() {
                       {doc.file_available ? (
                         <button
                           type="button"
-                          onClick={() => setActiveDoc(doc)}
+                          onClick={() => {
+                            setActiveDoc(doc);
+                            setActivePage(1);
+                          }}
                           className="px-4 py-1.5 rounded-md bg-[#9B1C1C] hover:bg-[#7D1616] text-white text-xs font-medium transition-colors cursor-pointer"
                         >
                           Read
@@ -248,30 +399,105 @@ export default function HomePage() {
                     </div>
                   ))
                 )}
-
-                {/* Single Upload PDF button cleanly placed at the bottom */}
-                <div className="px-6 py-4 bg-[#FAF7F2]/80 rounded-b-lg flex items-center justify-between gap-4">
-                  <span className="text-xs text-[#6B6257]">
-                    Want to add another PDF to your library?
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode("upload");
-                      setError("");
-                    }}
-                    className="px-4 py-2 rounded-md bg-[#9B1C1C] hover:bg-[#7D1616] text-white text-xs font-medium transition-colors cursor-pointer shrink-0"
-                  >
-                    Upload PDF
-                  </button>
-                </div>
               </div>
+            </section>
+          )}
+
+          {/* ASK VIEW (Q&A + Streaming + Click-to-Page Citations) */}
+          {mode === "ask" && (
+            <section className="bg-white/95 backdrop-blur-sm border border-[#E5DDD0] rounded-lg p-6 md:p-8 shadow-sm space-y-6">
+              <div className="pb-4 border-b border-[#EFE9DF]">
+                <h2 className="text-lg font-semibold text-[#1C1917]">
+                  Ask Your Library
+                </h2>
+                <p className="text-xs text-[#6B6257] mt-1">
+                  Ask in Nepali or English. Answers come strictly from your uploaded PDFs with page citations.
+                </p>
+              </div>
+
+              <form onSubmit={handleAsk} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium uppercase tracking-wider text-[#6B6257] mb-2">
+                    Search Inside
+                  </label>
+                  <select
+                    value={askFilename}
+                    onChange={(e) => setAskFilename(e.target.value)}
+                    className="w-full rounded-md border border-[#D8CFC0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:outline-none focus:border-[#9B1C1C]"
+                  >
+                    <option value="ALL">All uploaded documents</option>
+                    {documents.map((doc) => (
+                      <option key={doc.filename} value={doc.filename}>
+                        {doc.filename}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium uppercase tracking-wider text-[#6B6257] mb-2">
+                    Your Question
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-3">
+                    <input
+                      type="text"
+                      value={question}
+                      onChange={(e) => setQuestion(e.target.value)}
+                      placeholder="e.g. नागरिकता कसरी बनाउने? or What documents are required?"
+                      className="flex-1 rounded-md border border-[#D8CFC0] bg-white px-3.5 py-2.5 text-sm text-[#1C1917] focus:outline-none focus:border-[#9B1C1C]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={asking}
+                      className="px-6 py-2.5 rounded-md bg-[#9B1C1C] hover:bg-[#7D1616] text-white text-sm font-medium disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                    >
+                      {asking ? "Searching..." : "Ask"}
+                    </button>
+                  </div>
+                </div>
+              </form>
+
+              {/* Answer & Clickable Sources */}
+              {(answer || asking) && (
+                <div className="bg-[#FAF7F2] border border-[#E5DDD0] border-l-4 border-l-[#9B1C1C] rounded-md p-5 space-y-4">
+                  {answerFound === false && (
+                    <span className="inline-block px-2.5 py-0.5 rounded text-[11px] font-medium bg-[#FAF3E6] text-[#8B5E12] border border-[#EADBC0]">
+                      Not found in your uploaded documents
+                    </span>
+                  )}
+
+                  <p className="text-sm leading-relaxed text-[#1C1917] whitespace-pre-wrap">
+                    {answer || "Thinking..."}
+                  </p>
+
+                  {sources.length > 0 && (
+                    <div className="pt-3 border-t border-[#E5DDD0] space-y-2">
+                      <p className="text-xs font-medium uppercase tracking-wider text-[#6B6257]">
+                        Sources (click to jump to page):
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {sources.map((src, idx) => (
+                          <button
+                            key={`${src.id}-${idx}`}
+                            type="button"
+                            onClick={() => openSourcePage(src.filename, src.page)}
+                            className="px-3 py-1.5 rounded-md bg-white border border-[#D8CFC0] hover:border-[#9B1C1C] text-xs font-medium text-[#9B1C1C] transition-colors cursor-pointer"
+                            title={src.snippet}
+                          >
+                            {src.filename} · Page {src.page}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
           )}
 
           {/* UPLOAD VIEW */}
           {mode === "upload" && (
-            <section className="bg-white/95 backdrop-blur-sm border border-[#E5DDD0] rounded-lg p-6 md:p-8 max-w-2xl mx-auto shadow-sm">
+            <section className="bg-white/95 backdrop-blur-sm border border-[#E5DDD0] rounded-lg p-6 md:p-8 max-w-2xl shadow-sm">
               <div className="pb-4 mb-6 border-b border-[#EFE9DF]">
                 <h2 className="text-lg font-semibold text-[#1C1917]">
                   Add Document to Library
@@ -337,10 +563,10 @@ export default function HomePage() {
                   <span>{statusMsg}</span>
                   <button
                     type="button"
-                    onClick={() => setMode("read")}
+                    onClick={() => setMode("ask")}
                     className="text-xs font-semibold text-[#9B1C1C] underline cursor-pointer shrink-0"
                   >
-                    Read now →
+                    Ask a question →
                   </button>
                 </div>
               )}

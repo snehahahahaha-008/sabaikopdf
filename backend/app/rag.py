@@ -123,15 +123,15 @@ def _chunks_to_sources(chunks: list[dict]) -> list[SourceCitation]:
     return sources
 
 
-def _language_rule(language: Optional[str]) -> str:
+def _language_rule(language: Optional[str], question: str = "") -> str:
     if language == "ne":
-        return "Answer in clear Nepali (Devanagari script)."
+        return "You MUST answer strictly in Nepali (Devanagari script)."
     if language == "en":
-        return "Answer in clear English."
-    return (
-        "Answer in the SAME language as the user's question "
-        "(Nepali Devanagari if asked in Nepali, English if asked in English)."
-    )
+        return "You MUST answer strictly in English."
+    if _is_nepali_text(question):
+        return "You MUST answer strictly in Nepali (Devanagari script). Do NOT reply in English."
+    return "You MUST answer strictly in English. Do NOT reply in Nepali."
+
 
 
 def _format_user_prompt(question: str, chunks: list[dict]) -> str:
@@ -158,7 +158,7 @@ def _build_prompt(question: str, chunks: list[dict], language: Optional[str]) ->
         "state in the answer that the information was not found in the uploaded document(s).\n"
         "3. When information IS found, set found=true and cite page numbers inline right after facts like [Page X] "
         "(or [filename, Page X] if multiple documents are used).\n"
-        f"4. {_language_rule(language)}"
+        f"4. {_language_rule(language, question)}"
     )
     return system_instruction, _format_user_prompt(question, chunks)
 
@@ -173,7 +173,7 @@ def _build_stream_prompt(question: str, chunks: list[dict], language: Optional[s
         "in the uploaded document(s).\n"
         "3. When information IS found, do NOT include '[NOT_FOUND]'. Cite page numbers inline right after facts "
         "like [Page X] (or [filename, Page X] if multiple documents are used).\n"
-        f"4. {_language_rule(language)}"
+        f"4. {_language_rule(language, question)}"
     )
     return system_instruction, _format_user_prompt(question, chunks)
 

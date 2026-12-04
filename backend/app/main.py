@@ -14,6 +14,7 @@ from supabase import create_client
 # 1. Load secret keys from backend/.env
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
+from app.bot import create_telegram_router
 from app.offline import create_offline_router
 from app.rag import create_qa_router
 from app.ocr import ocr_pdf_page
@@ -227,3 +228,4 @@ def search_test(query: str, limit: int = 5):
 
 app.include_router(create_qa_router(gemini_client, supabase, embed_texts))
 app.include_router(create_offline_router(gemini_client, supabase, embed_texts))
+app.include_router(create_telegram_router(gemini_client, supabase, embed_texts))

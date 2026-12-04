@@ -1,62 +1,72 @@
-# सबैकोpdf (Multilingual Document Q&A)
+# सबैकोpdf 
 
 "Ask Any Document, In Any Language, Even Offline"
 
-A RAG-based web app for **Nepali legal & government forms** where users upload PDFs (English or Nepali) and ask questions in Nepali or English, getting cited answers with clickable page numbers.
+A full-stack RAG web app where users upload PDFs (Nepali or English, digital, scanned, or Preeti font) and ask questions in Nepali or English to get cited answers with click-to-page PDF viewing.
+
+- **Live App:** https://sabaikopdf.pages.dev
+- **Backend API Docs:** https://your-render-url.onrender.com/docs
 
 ## Team
-- **Sneha:** Documents side (Upload, Vector Storage, OCR, Preeti-to-Unicode, Library, PDF Viewer, Frontend Deploy)
-- **Chiba dai:** Questions & Offline side (RAG Q&A, Streaming, Offline Queue, Telegram Bot, Backend Deploy)
+- **Sneha:** Documents side (Upload, Vector Storage, Preeti-to-Unicode, Scanned OCR, Library UI, `react-pdf` Reader, Frontend & Render Deploy)
+- **Shiba:** Questions & Offline side (RAG Q&A, SSE Streaming, Offline Endpoints, Telegram Bot)
+
+## Features
+- **Upload & Categorize PDFs:** Supports Legal, Notes, Health, Agriculture, Reports, Literature, and Other document types.
+- **Preeti-to-Unicode Converter:** Automatically converts legacy Preeti/Kantipur font PDFs into clean Unicode Devanagari.
+- **Scanned PDF OCR:** Reads image-only/scanned PDFs in Nepali and English using Gemini Vision.
+- **Multilingual Q&A (Streaming):** Ask in Nepali or English and get grounded answers streamed word-by-word with `[Page X]` citations.
+- **In-App PDF Reader:** Click any document or source citation to jump straight to that exact page with zoom controls.
+- **Offline & Bot Ready:** Includes `/offline/documents`, `/offline/bundle`, `/ask/batch`, and Telegram bot support.
 
 ## Tech Stack
-- **Backend:** FastAPI + Uvicorn + PyMuPDF
-- **AI / Embeddings:** Gemini API (`gemini-embedding-001`, 768 dims)
-- **Database:** Supabase (`pgvector`)
-- **Frontend:** Next.js + TypeScript + Tailwind CSS *(coming next)*
+- **Frontend:** Next.js 16, TypeScript, Tailwind CSS, `react-pdf` (deployed on Cloudflare Pages)
+- **Backend:** FastAPI, Uvicorn, PyMuPDF (deployed on Render via Docker)
+- **AI & Embeddings:** Gemini API (`gemini-embedding-001` 768-dim + `gemini-3.5-flash-lite`)
+- **Vector Database:** Supabase (`pgvector`)
 
 ---
 
-## Backend Setup Guide (For Chiba dai & Local Dev)
+## Local Setup
 
-1. Go into `backend/` and create a virtual environment:
-   ```powershell
-   cd backend
-   python -m venv venv
-   .\venv\Scripts\Activate.ps1
-   ```
-   *(Mac/Linux: `source venv/bin/activate`)*
+### 1. Backend (`backend/`)
+```powershell
+cd backend
+python -m venv venv
+.\venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+Copy `backend/.env.example` to `backend/.env` and add your keys:
+```env
+GEMINI_API_KEY
+GEMINI_MODEL=gemini-3.5-flash-lite
+SUPABASE_URL
+SUPABASE_KEY
+FRONTEND_URL
+```
+Run backend:
+```powershell
+python -m uvicorn app.main:app --reload
+```
 
-2. Install dependencies:
-   ```powershell
-   pip install -r requirements.txt
-   ```
-
-3. Create `backend/.env` (never commit this file!) and add:
-   ```env
-   GEMINI_API_KEY=your_gemini_api_key
-   SUPABASE_URL=https://your-project-id.supabase.co
-   SUPABASE_KEY=your_supabase_service_role_or_secret_key
-   ```
-
-4. Run the FastAPI server:
-   ```powershell
-   python -m uvicorn app.main:app --reload
-   ```
-   Open `http://127.0.0.1:8000/docs` to test endpoints!
-
----
-
-## Database Schema (Supabase `pgvector`)
-- **Table:** `document_chunks` (`id`, `filename`, `page`, `chunk_index`, `tags`, `content`, `embedding vector(768)`, `created_at`)
-- **Search RPC Function:** `match_documents(query_embedding, match_count, filter_filename)` — returns top matching chunks with `similarity`.
-
-## Current API Endpoints
-- `GET /` — Health check
-- `POST /upload` — Uploads a PDF, extracts text page-by-page, chunks (~800 chars), generates 768-dim Gemini embeddings (with auto-retry on free-tier 429 limits), and stores them in Supabase.
-- `GET /search-test?query=...&limit=5` — Tests multilingual semantic search against `document_chunks`.
+### 2. Frontend (`frontend/`)
+```powershell
+cd frontend
+npm install
+```
+Create `frontend/.env.local`:
+```env
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+```
+Run frontend:
+```powershell
+npm run dev
+```
 
 ---
 
-## Development Updates (Dev Log)
-- **Nov 29, 2026 (Day 0):** Initialized GitHub repo, folder structure (`backend/`, `frontend/`, `sample_docs/`), `.gitignore`, and agreed on Nepali legal/government niche + free Gemini/Supabase stack.
-- **Nov 30, 2026 (Mini-Project 1 & 2 - Sneha):** Built FastAPI `/upload` PDF extractor & chunker, set up Supabase `pgvector` table + `match_documents` RPC, connected Gemini Embeddings (`gemini-embedding-001`), added rate-limit retry handling, and tested `/search-test` successfully!
+## Development Log
+- **Nov 29, 2026:** Initialized repo, `.gitignore`, project structure, and free Gemini + Supabase `pgvector` stack.
+- **Nov 30, 2026:** Built FastAPI `/upload` PDF chunker, Supabase `pgvector` storage, Gemini embeddings with `429` auto-retry, and `/search-test`.
+- **Dec 1–3, 2026:** Built Next.js crimson & ivory UI, in-app `react-pdf` reader, integrated Shiba's `/ask`, `/ask/stream`, and `/offline` routers, and deployed backend to Render.
+- **Dec 4, 2026:** Added Preeti-to-Unicode converter (`preeti.py`) and scanned PDF OCR (`ocr.py`), fixed language enforcement, and deployed frontend to Cloudflare Pages.
